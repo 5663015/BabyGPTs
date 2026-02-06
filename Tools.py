@@ -14,6 +14,10 @@ class Tools_Manager:
         self.tools_all = {}
         self.tools_selected = {}
         self.hf_key = None
+
+    def reset(self):
+        self.tools_all = {}
+        self.tools_selected = {}
     
     def add_tool(self, tool: dict):
         '''
@@ -22,17 +26,32 @@ class Tools_Manager:
         self.tools_all[tool['name']] = tool
         self.tools_selected[tool['name']] = tool
 
+    def set_tools(self, tools: list, selected: list):
+        self.tools_all = {}
+        self.tools_selected = {}
+        for tool in tools:
+            self.tools_all[tool['name']] = tool
+        self.update_selected_tools(selected)
+
     def get_tools_list(self) -> list:
         '''
         get the list of all tools
         '''
         return list(self.tools_all.keys())
 
+    def get_all_tools(self) -> list:
+        return list(self.tools_all.values())
+
+    def get_selected_tool_names(self) -> list:
+        return list(self.tools_selected.keys())
+
     def update_selected_tools(self, selected: list):
         '''
         update the selected tools
         '''
         self.tools_selected = {}
+        if not selected:
+            return
         for tool_name in selected:
             self.tools_selected[tool_name] = self.tools_all[tool_name]
 
