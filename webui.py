@@ -1,4 +1,6 @@
 import os
+import json
+import uuid
 import gradio as gr
 import logging
 import coloredlogs
@@ -7,6 +9,11 @@ from GPTs_builder import GPTsBuilder
 from GPTs import GPTs
 from ChatGPT_api import LLM
 from Tools import Tools_Manager
+
+
+CACHE_PATH = '.cache'
+EXPORT_PATH = os.path.join(CACHE_PATH, 'exports')
+os.makedirs(EXPORT_PATH, exist_ok=True)
 
 
 # set log
@@ -119,19 +126,28 @@ with gr.Blocks() as demo:
                         hf_tools_list = gr.CheckboxGroup(label='HF tools list', choices=[])
                         # add tools
                         def add_hf_tool(hf_model_url, hf_model_type, hf_model_description, hf_tool_params):
-                            # tool's information
                             hf_model_name = hf_model_url.split('/')[-1].replace('-', '_').replace('.', '_')
                             params = {}
                             required = []
-                            for _, p in hf_tool_params.iterrows():
-                                params[p["param_name"]] = {"type": p["type"], "description": p["description"]}
-                                if p["required"] == 'true':
-                                    required.append(p['param_name'])
+                            if not hf_model_url or not hf_model_type or not hf_model_description:
+                                gr.Warning('Please provide model url, model type, and description before adding a tool.')
+                                return hf_tools_list.update()
+                            if not hf_tool_params.empty:
+                                for _, p in hf_tool_params.iterrows():
+                                    param_name = str(p.get("param_name", "")).strip()
+                                    if not param_name:
+                                        continue
+                                    params[param_name] = {
+                                        "type": str(p.get("type", "")).strip(),
+                                        "description": str(p.get("description", "")).strip(),
+                                    }
+                                    if str(p.get("required", "")).strip().lower() == 'true':
+                                        required.append(param_name)
                             tool = {
                                     "name": hf_model_name,
                                     "model_type": hf_model_type,
                                     "model_url": hf_model_url,
-                                    "tool_info": {          # openai function calling format
+                                    "tool_info": {
                                         "type": "function",
                                         "function": {
                                             "name": hf_model_name,
@@ -144,7 +160,6 @@ with gr.Blocks() as demo:
                                         }
                                     }
                                 }
-                            # add tool
                             tools_management.add_tool(tool)
                             logger.info(f'add a new tool: {hf_model_name}')
                             return hf_tools_list.update(choices=tools_management.get_tools_list(), value=tools_management.get_tools_list())
@@ -156,16 +171,118 @@ with gr.Blocks() as demo:
                             tools_management.update_selected_tools(selected)
                         hf_tools_list.select(fn=select_tools, inputs=[hf_tools_list], outputs=[])
 
+                    gr.Markdown('**Config Import / Export**')
+                    with gr.Row():
+                        config_upload = gr.File(label='Import config (.json)', file_types=['.json'])
+                        config_export_button = gr.Button('Export config')
+                        config_export_file = gr.File(label='Exported config', interactive=False)
+
+                    def export_config(gpts_name, gpts_description, gpts_logo, gpts_instructions, gpts_conversatio_starters1, gpts_conversatio_starters2, gpts_conversatio_starters3, gpts_conversatio_starters4):
+                        config = {
+                            "gpts": {
+                                "name": gpts_name,
+                                "description": gpts_description,
+                                "instructions": gpts_instructions,
+                                "conversation_starters": [
+                                    gpts_conversatio_starters1,
+                                    gpts_conversatio_starters2,
+                                    gpts_conversatio_starters3,
+                                    gpts_conversatio_starters4,
+                                ],
+                                "logo_path": gpts_logo,
+                            },
+                            "tools": {
+                                "all": tools_management.get_all_tools(),
+                                "selected": tools_management.get_selected_tool_names(),
+                            },
+                        }
+                        file_path = os.path.join(EXPORT_PATH, f"gpts_config_{uuid.uuid4().hex[:8]}.json")
+                        with open(file_path, "w", encoding="utf-8") as f:
+                            json.dump(config, f, ensure_ascii=False, indent=2)
+                        gr.Info('Config exported.')
+                        return file_path
+
+                    def import_config(config_file):
+                        if not config_file:
+                            gr.Warning('Please upload a config file first.')
+                            return gpts_name, gpts_description, gpts_logo, gpts_instructions, gpts_conversatio_starters1, gpts_conversatio_starters2, gpts_conversatio_starters3, gpts_conversatio_starters4, hf_tools_list.update()
+                        file_path = config_file.name if hasattr(config_file, "name") else config_file
+                        with open(file_path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                        gpts_data = data.get("gpts", data)
+                        starters = gpts_data.get("conversation_starters", [])
+                        while len(starters) < 4:
+                            starters.append("")
+                        tools_data = data.get("tools", {})
+                        tools_all = tools_data.get("all", [])
+                        tools_selected = tools_data.get("selected", [])
+                        if tools_all:
+                            tools_management.set_tools(tools_all, tools_selected)
+                        elif tools_selected:
+                            tools_management.update_selected_tools(tools_selected)
+                        return (
+                            gpts_data.get("name", ""),
+                            gpts_data.get("description", ""),
+                            gpts_data.get("logo_path", None),
+                            gpts_data.get("instructions", ""),
+                            starters[0],
+                            starters[1],
+                            starters[2],
+                            starters[3],
+                            hf_tools_list.update(
+                                choices=tools_management.get_tools_list(),
+                                value=tools_management.get_selected_tool_names(),
+                            ),
+                        )
+
+                    config_export_button.click(
+                        export_config,
+                        inputs=[
+                            gpts_name,
+                            gpts_description,
+                            gpts_logo,
+                            gpts_instructions,
+                            gpts_conversatio_starters1,
+                            gpts_conversatio_starters2,
+                            gpts_conversatio_starters3,
+                            gpts_conversatio_starters4,
+                        ],
+                        outputs=[config_export_file],
+                    )
+                    config_upload.change(
+                        import_config,
+                        inputs=[config_upload],
+                        outputs=[
+                            gpts_name,
+                            gpts_description,
+                            gpts_logo,
+                            gpts_instructions,
+                            gpts_conversatio_starters1,
+                            gpts_conversatio_starters2,
+                            gpts_conversatio_starters3,
+                            gpts_conversatio_starters4,
+                            hf_tools_list,
+                        ],
+                    )
+
                 # chatbot send message function
                 def builder_respond(message, chat_history):
+                    if not message.strip():
+                        gr.Warning('Please enter a prompt for GPTs Builder.')
+                        return "", chat_history, gpts_name.value, gpts_description.value, gpts_logo.value, gpts_instructions.value, gpts_conversatio_starters1.value, gpts_conversatio_starters2.value, gpts_conversatio_starters3.value, gpts_conversatio_starters4.value
                     # chat
                     logger.info(f'[Builder ChatBot] ## user: {message}')
                     output = builder.chat(message)      # return config json
                     logger.info(f'[Builder ChatBot] ## assistant: {str(output)}')
                     # generate logo
-                    logo = builder.generate_logo(output['logo_prompt'])
-                    chat_history.append((message, output['response']))
-                    return "", chat_history, output['name'], output['description'], logo, output['instructions'], output['conversation_starters'][0], output['conversation_starters'][1], output['conversation_starters'][2], output['conversation_starters'][3]
+                    logo_prompt = output.get('logo_prompt', '') if isinstance(output, dict) else ''
+                    logo = builder.generate_logo(logo_prompt)
+                    response_text = output.get('response', '') if isinstance(output, dict) else ''
+                    chat_history.append((message, response_text))
+                    starters = output.get('conversation_starters', ['', '', '', '']) if isinstance(output, dict) else ['', '', '', '']
+                    while len(starters) < 4:
+                        starters.append('')
+                    return "", chat_history, output.get('name', ''), output.get('description', ''), logo, output.get('instructions', ''), starters[0], starters[1], starters[2], starters[3]
                 builder_msg.submit(builder_respond, 
                                     inputs=[builder_msg, builder_chatbot], 
                                     outputs=[builder_msg, builder_chatbot, gpts_name, gpts_description, gpts_logo, gpts_instructions, gpts_conversatio_starters1, gpts_conversatio_starters2, gpts_conversatio_starters3, gpts_conversatio_starters4]
@@ -202,6 +319,9 @@ with gr.Blocks() as demo:
                 # preview button function and click action
                 def preview_gpts(gpts_name, gpts_description, gpts_logo, gpts_instructions, gpts_conversatio_starters1, gpts_conversatio_starters2, gpts_conversatio_starters3, gpts_conversatio_starters4, hf_tools_list):
                     global samples
+                    if not gpts_name or not gpts_description or not gpts_instructions:
+                        gr.Warning('Please finish GPTs name, description, and instructions before previewing.')
+                        return gpts_conversatio_starters.update(), gpts_msg, gpts_chatbot
                     # update GPTs config and build
                     gpts.name = gpts_name
                     gpts.description = gpts_description
@@ -227,4 +347,3 @@ with gr.Blocks() as demo:
 
 
 demo.launch(debug=True, show_error=True, enable_queue=True)
-
